@@ -8,6 +8,7 @@ struct FamilyRecorderApp: App {
     @NSApplicationDelegateAdaptor(Delegate.self) private var delegate
     @AppStorage(Theme.slot) private var look = Theme.field
     @AppStorage(WidgetSize.slot) private var size = WidgetSize.tiny
+    @AppStorage(WidgetEdge.slot) private var edge = WidgetEdge.right
     private let r = Recorder.shared
 
     var body: some Scene {
@@ -19,6 +20,7 @@ struct FamilyRecorderApp: App {
                 CommandGroup(before: .toolbar) {
                     Toggle("Recording Widget", isOn: Binding { Floating.shared.on } set: { Floating.shared.set($0) }).keyboardShortcut("r", modifiers: [.command, .shift])
                     Picker("Widget Size", selection: $size) { ForEach(WidgetSize.allCases) { Text($0.rawValue).tag($0) } }
+                    Picker("Widget Edge", selection: $edge) { ForEach(WidgetEdge.allCases) { Text($0.rawValue).tag($0) } }
                     Button("Themes…") { r.picking.toggle() }.keyboardShortcut("t")
                     Picker("Theme", selection: $look) { ForEach(Theme.allCases, id: \.self) { Text($0.rawValue) } }
                     Divider()
@@ -96,7 +98,10 @@ final class Delegate: NSObject, NSApplicationDelegate {
     @MainActor private func clicks() async {
         let r = Recorder.shared, f = Floating.shared
         func rest(_ s: Double) async { try? await Task.sleep(for: .seconds(s)) }
-        func click(_ x: Double, _ y: Double) async {
+        let up = WidgetEdge.now.side
+        /// Where it is when the widget lies down; standing, left is top.
+        func click(_ x0: Double, _ y0: Double) async {
+            let (x, y) = up ? (24, x0) : (x0, y0)
             guard let w = NSApp.windows.first(where: { $0.windowNumber == f.number }) else { print("no widget"); return }
             for t in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
                 w.sendEvent(NSEvent.mouseEvent(with: t, location: NSPoint(x: x, y: w.frame.height - y), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!)
@@ -115,20 +120,24 @@ final class Delegate: NSObject, NSApplicationDelegate {
             UserDefaults.standard.set(z.rawValue, forKey: WidgetSize.slot); await rest(0.6)
             print("size", z.rawValue, NSApp.windows.first { $0.windowNumber == f.number }?.frame ?? .zero, "wants", z.window)
         }
+        for z in WidgetEdge.allCases + [WidgetEdge.now] {
+            UserDefaults.standard.set(z.rawValue, forKey: WidgetEdge.slot); await rest(0.6)
+            print("edge", z.rawValue, NSApp.windows.first { $0.windowNumber == f.number }?.frame ?? .zero, "wants", WidgetSize.now.window)
+        }
         f.set(false); await rest(0.5); print("widget after hide", f.on, NSApp.windows.first { $0.windowNumber == f.number }?.isVisible ?? false)
         f.set(true); await rest(0.5); print("shown again", f.on, "at", NSApp.windows.first { $0.windowNumber == f.number }?.frame ?? .zero); 
-        // once from the background, once from its lower edge; neither may record
-        for (x, y) in [(48.0, 26.0), (40.0, 32.0)] {
-            guard let w = NSApp.windows.first(where: { $0.windowNumber == f.number }) else { return }
-            let was = w.frame.origin, at = NSPoint(x: x, y: w.frame.height - y)
-            func send(_ t: NSEvent.EventType, _ d: Double) async {        // d: how far the pointer is from where it went down, on the screen
-                let p = NSPoint(x: at.x - d - (w.frame.minX - was.x), y: at.y - d - (w.frame.minY - was.y))
-                w.sendEvent(NSEvent.mouseEvent(with: t, location: p, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!); await rest(0.1)
+        // pulled away from the edge, by its background: it must go to the nearest edge, turn to fit, and not record
+        guard let w = NSApp.windows.first(where: { $0.windowNumber == f.number }), let s = w.screen?.visibleFrame else { return }
+        for (to, x, y) in [("near left", 0.1, 0.6), ("near bottom", 0.4, 0.05), ("near top", 0.6, 0.97), ("near right", 0.93, 0.4), ("corner", 0.999, 0.002)] {
+            let was = w.frame, at = NSPoint(x: was.width / 2, y: was.height / 2), d = NSSize(width: s.minX + s.width * x - was.midX, height: s.minY + s.height * y - was.midY)
+            func send(_ t: NSEvent.EventType, _ k: Double) async {        // k: how far along the way the pointer is
+                let p = NSPoint(x: at.x + d.width * k - (w.frame.minX - was.minX), y: at.y + d.height * k - (w.frame.minY - was.minY))
+                w.sendEvent(NSEvent.mouseEvent(with: t, location: p, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!); await rest(0.05)
             }
-            await send(.leftMouseDown, 0); for d in [2.0, 20, 60, 100] { await send(.leftMouseDragged, d) }; await send(.leftMouseUp, 100); await rest(0.5)
-            print("dragged by", w.frame.minX - was.x, w.frame.minY - was.y, "phase", r.phase)
+            await send(.leftMouseDown, 0); for k in [0.1, 0.5, 1] { await send(.leftMouseDragged, k) }; await send(.leftMouseUp, 1); await rest(0.5)
+            print("dropped", to, "->", WidgetEdge.now.rawValue, w.frame, "phase", r.phase)
         }
-        for (x, y) in [(-5000.0, 5000.0), (5000, 5000), (5000, -5000), (300, -5000)] { guard let w = NSApp.windows.first(where: { $0.windowNumber == f.number }) else { return }; w.setFrameOrigin(NSPoint(x: x, y: y)); f.settle(); print("settled", w.frame.origin, f.spot.at) }
+        print("screen", s)
     }
     #endif
     /// Quitting while recording saves it first.

@@ -30,7 +30,7 @@ Recordings are in `~/Library/Application Support/Family Ties/Recordings`, as ord
 
 ![The widget in its sizes and themes](docs/widget.png)
 
-It floats above your other windows, on every desktop, and you can drag it anywhere. Right-click it to change its size or theme. **Tiny** is about three cursors wide and opens when you point at it, **Pill** always shows its buttons, and **Card** is a small version of your theme. Shift-Cmd-R hides it or brings it back.
+It floats above your other windows, on every desktop, and rests on the edge of the screen. Drag it and it goes to the nearest edge: upright on the left and right, lying down on the top and bottom. Right-click it to change its size, edge or theme. **Tiny** is about three cursors long and opens when you point at it, **Pill** always shows its buttons, and **Card** is a small version of your theme. Shift-Cmd-R hides it or brings it back.
 
 ## Optional: send recordings to your own site
 

@@ -9,28 +9,45 @@ public enum WidgetSize: String, CaseIterable, Identifiable {
     public static var now: WidgetSize { UserDefaults.standard.string(forKey: slot).flatMap(WidgetSize.init) ?? .tiny }
     public var id: String { rawValue }
     /// The biggest it gets, and the room around it for its shadow. The window has this size; what is empty lets clicks through.
-    var body: CGSize { self == .card ? CGSize(width: 258, height: 85) : CGSize(width: 72, height: 24) }
+    func body(_ edge: WidgetEdge) -> CGSize { self == .card ? CGSize(width: 258, height: 85) : edge.side ? CGSize(width: 24, height: 72) : CGSize(width: 72, height: 24) }
     public var room: CGFloat { self == .card ? 20 : 12 }
-    public var window: CGSize { CGSize(width: body.width + 2 * room, height: body.height + 2 * room) }
+    public var window: CGSize { let b = body(.now); return CGSize(width: b.width + 2 * room, height: b.height + 2 * room) }
+}
+/// The widget always rests on an edge of the screen. On the left and right Tiny and Pill stand upright, on the top and bottom they lie down.
+public enum WidgetEdge: String, CaseIterable, Identifiable {
+    case right = "Right", left = "Left", bottom = "Bottom", top = "Top"
+    public static let slot = "widgetEdge"
+    public static var now: WidgetEdge { UserDefaults.standard.string(forKey: slot).flatMap(WidgetEdge.init) ?? .right }
+    public var id: String { rawValue }
+    public var side: Bool { self == .left || self == .right }
+    /// Where the pill sits while it is smaller than its window.
+    var at: Alignment { switch self { case .right: .trailing; case .left: .leading; case .bottom: .bottom; case .top: .top } }
 }
 
 /// The recorder in small, to leave on the screen. Tiny and Pill are one pill, laid out like the one of Wispr Flow and as small as the one of Granola. A click starts a recording.
-/// Away from the pointer, Tiny is about three cursors wide, with the voice moving in it while it records. Under the
-/// pointer it opens, and Pill always is: pause on the left, the time in the middle and done on the right. Card is the whole theme in 258 by 85.
+/// Away from the pointer, Tiny is about three cursors long, with the voice moving in it while it records. Under the
+/// pointer it opens, and Pill always is: pause, the time and done, from left to right or from top to bottom. Card is the whole theme in 258 by 85.
 public struct RecorderWidget: View {
     let r: Recorder, spot: Spot, show: () -> Void, hide: () -> Void
     @AppStorage(Theme.slot) private var theme = Theme.field
     @AppStorage(WidgetSize.slot) private var size = WidgetSize.tiny
+    @AppStorage(WidgetEdge.slot) private var edge = WidgetEdge.right
     #if DEBUG
     @State private var over = ProcessInfo.processInfo.environment["RECORDER_OVER"] != nil        // as if the pointer were on it
     #else
     @State private var over = false
     #endif
-    /// Which side the pill sits at while it is smaller than that.
-    @MainActor @Observable public final class Spot { public var at = Alignment.bottom; @ObservationIgnored public var fit: () -> Void = {}; public init() {} }
+    /// `fit` puts the window right after another size or edge is picked.
+    @MainActor public final class Spot { public var fit: () -> Void = {}; public init() {} }
 
     /// `show` opens the whole app, `hide` puts the widget away.
     public init(r: Recorder, spot: Spot, show: @escaping () -> Void, hide: @escaping () -> Void) { self.r = r; self.spot = spot; self.show = show; self.hide = hide }
+
+    private var up: Bool { edge.side }
+    private var whole: CGSize { size.body(edge) }
+    /// A size given as it is lying down.
+    private func turned(_ w: CGFloat, _ h: CGFloat) -> CGSize { up ? CGSize(width: h, height: w) : CGSize(width: w, height: h) }
+    private func row<V: View>(_ gap: CGFloat, @ViewBuilder _ what: () -> V) -> some View { (up ? AnyLayout(VStackLayout(spacing: gap)) : AnyLayout(HStackLayout(spacing: gap)))(what) }
 
     /// Something only the window can explain.
     private var stuck: Bool { r.micOff || r.problem != nil }
@@ -41,13 +58,14 @@ public struct RecorderWidget: View {
         .contextMenu {
             Button("Open Family Recorder", action: show)
             Picker("Size", selection: $size) { ForEach(WidgetSize.allCases) { Text($0.rawValue).tag($0) } }
+            Picker("Edge", selection: $edge) { ForEach(WidgetEdge.allCases) { Text($0.rawValue).tag($0) } }
             Picker("Theme", selection: $theme) { ForEach(Theme.allCases) { Text($0.rawValue).tag($0) } }
             Divider()
             Button("Hide Widget", action: hide)
         }
-        .frame(width: size.body.width, height: size.body.height, alignment: spot.at)
+        .frame(width: whole.width, height: whole.height, alignment: edge.at)
         .padding(size.room)
-        .onChange(of: size) { spot.fit() }
+        .onChange(of: size) { spot.fit() }.onChange(of: edge) { spot.fit() }
         .animation(.smooth(duration: 0.2), value: r.busy).animation(.smooth(duration: 0.15), value: over)
         .preferredColorScheme(.light)
     }
@@ -61,7 +79,7 @@ public struct RecorderWidget: View {
     }
     private var card: some View {
         theme.small(r).environment(\.sample, true)         // no keys: space belongs to the window
-            .frame(width: 340, height: 112).scaleEffect(0.76).frame(width: size.body.width, height: size.body.height)
+            .frame(width: 340, height: 112).scaleEffect(0.76).frame(width: whole.width, height: whole.height)
             .clipShape(.rect(cornerRadius: 15)).overlay(RoundedRectangle(cornerRadius: 15).strokeBorder(.black.opacity(0.14))).contentShape(.rect(cornerRadius: 15))
             .shadow(color: .black.opacity(0.3), radius: 9, y: 5)
             .overlay(alignment: .topLeading) { if over { corner("xmark", "Hide the widget", hide).offset(x: -8, y: -8) } }
@@ -82,7 +100,7 @@ public struct RecorderWidget: View {
                 else if over { Image(systemName: "mic.fill").font(.system(size: 11)).foregroundStyle(c.accent) }
                 else { bars([2.5, 4, 6, 4, 2.5], c.ink) }
             }
-            .frame(width: over ? 40 : 28, height: over ? 22 : 11).contentShape(Capsule())
+            .frame(over ? turned(40, 22) : turned(up ? 34 : 28, up ? 10 : 11)).contentShape(Capsule())
         }
         .buttonStyle(Press()).help(stuck ? "Open the app to see a problem" : "Record").accessibilityLabel(stuck ? "Open the app to see a problem" : "Record")
     }
@@ -94,41 +112,48 @@ public struct RecorderWidget: View {
                 if r.waiting { ProgressView().controlSize(.mini).scaleEffect(0.7).tint(c.ink) }
                 else if stuck { Image(systemName: "exclamationmark").font(.system(size: 9, weight: .bold)).foregroundStyle(c.accent) }
                 else if r.phase == .paused { Image(systemName: "pause.fill").font(.system(size: 8)).foregroundStyle(c.accent) }
-                else { HStack(spacing: 3) { Circle().fill(c.accent).frame(width: 5, height: 5); bars(r.levels.suffix(4).map { 2 + 7 * CGFloat($0) }, c.ink) } }
+                else { row(3) { Circle().fill(c.accent).frame(width: 5, height: 5); bars(r.levels.suffix(4).map { 2 + 7 * CGFloat($0) }, c.ink) } }
             }
-            .frame(width: 36, height: 13).contentShape(Capsule())
+            .frame(turned(36, 13)).contentShape(Capsule())
         }
         .buttonStyle(Press()).help(r.doing).accessibilityLabel("\(r.doing), \(clock(r.seconds))").accessibilityHint("Shows the buttons")
     }
 
     private func running(_ c: Theme.Look4) -> some View {
         let paused = r.phase == .paused
-        return HStack(spacing: 0) {
+        return row(0) {
             key(paused ? "play.fill" : "pause.fill", paused ? "Go on" : "Pause", c.ink, back: c.ink.opacity(0.16)) { r.pause() }
             Button(action: show) {
                 Group {
                     if r.waiting { ProgressView().controlSize(.mini).tint(c.ink) }
                     else if stuck { Image(systemName: "exclamationmark").font(.system(size: 12, weight: .bold)).foregroundStyle(c.accent) }
+                    else if up, over || paused || size == .tiny {
+                        // minutes above seconds: side by side they would be too small to read
+                        VStack(spacing: 0) { Text(String(Int(r.seconds) / 60)).frame(height: 12); Text(String(format: "%02d", Int(r.seconds) % 60)).frame(height: 12) }
+                            .font(c.font).monospacedDigit().lineLimit(1).fixedSize().foregroundStyle(c.ink)
+                    }
                     else if over || paused || size == .tiny { Text(String(format: "%d:%02d", Int(r.seconds) / 60, Int(r.seconds) % 60)).font(c.font).monospacedDigit().lineLimit(1).minimumScaleFactor(0.6).foregroundStyle(c.ink) }
                     else { bars(r.levels.suffix(7).map { 2 + 11 * CGFloat($0) }, c.ink) }
                 }
-                .frame(width: 30, height: 24).contentShape(Rectangle())
+                .frame(turned(30, 24)).contentShape(Rectangle())
             }
             .buttonStyle(Press()).help(stuck ? "Open the app to see a problem" : r.doing).accessibilityLabel("\(r.doing), \(clock(r.seconds)). Open the app")
             key("checkmark", "Done, save it", c.tick, back: c.accent) { Task { await r.stop() } }
         }
-        .padding(.horizontal, 3).frame(width: size.body.width, height: size.body.height)
+        .padding(up ? .vertical : .horizontal, 3).frame(width: whole.width, height: whole.height)
     }
     private func key(_ icon: String, _ name: String, _ ink: Color, back: Color, _ act: @escaping () -> Void) -> some View {
         Button(action: act) {
-            Image(systemName: icon).font(.system(size: 8, weight: .bold)).foregroundStyle(ink).frame(width: 18, height: 18).background(back, in: .circle).frame(width: 18, height: 24).contentShape(Rectangle())
+            Image(systemName: icon).font(.system(size: 8, weight: .bold)).foregroundStyle(ink).frame(width: 18, height: 18).background(back, in: .circle).frame(turned(18, 24)).contentShape(Rectangle())
         }
         .buttonStyle(Press()).disabled(!r.talkable).help(name).accessibilityLabel(name)
     }
     private func bars(_ h: [CGFloat], _ ink: Color) -> some View {
-        HStack(spacing: 2) { ForEach(h.indices, id: \.self) { Capsule().fill(ink).frame(width: 2, height: h[$0]) } }.accessibilityHidden(true)
+        row(2) { ForEach(h.indices, id: \.self) { Capsule().fill(ink).frame(turned(2, h[$0])) } }.accessibilityHidden(true)
     }
 }
+
+private extension View { func frame(_ s: CGSize) -> some View { frame(width: s.width, height: s.height) } }
 
 extension Theme {
     /// `tick` is drawn on `accent`.

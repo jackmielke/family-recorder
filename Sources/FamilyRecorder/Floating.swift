@@ -27,31 +27,46 @@ final class Floating {
         p.isOpaque = false; p.backgroundColor = .clear; p.hasShadow = false; p.hidesOnDeactivate = false; p.isReleasedWhenClosed = false; p.isExcludedFromWindowsMenu = true
         p.title = "Family Recorder widget"
         p.contentView = Hosting(rootView: RecorderWidget(r: .shared, spot: spot, show: { [weak self] in self?.main(); NSApp.activate() }, hide: { [weak self] in self?.set(false) }))
-        // where dictation widgets usually are: bottom middle, just above the Dock
-        if let s = NSScreen.main?.visibleFrame { p.setFrameOrigin(CGPoint(x: s.midX - p.frame.width / 2, y: s.minY)) }
+        if let s = NSScreen.main?.visibleFrame { p.setFrameOrigin(CGPoint(x: s.midX - p.frame.width / 2, y: s.midY - p.frame.height / 2)) }
         p.setFrameAutosaveName("pill")          // where you dragged it last
-        p.held = { [weak self] v in if !v { self?.settle() } }
-        panel = p; spot.fit = { [weak self] in self?.fit() }; fit()
+        p.held = { [weak self] v in if !v { self?.dropped() } }
+        panel = p; spot.fit = { [weak self] in self?.fit() }; settle()
         // a screen can go away, and the Dock can move
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in MainActor.assumeIsolated { self?.settle() } }
         return p
     }
-    /// After another size is picked: the edge it sits at stays where it is.
+    /// Another size or edge was picked. One it wasn't lying along yet: to the middle of that edge.
     private func fit() {
-        guard let p = panel else { return }
-        let s = WidgetSize.now.window, f = p.frame
-        let x = spot.at.horizontal == .leading ? f.minX : spot.at.horizontal == .trailing ? f.maxX - s.width : f.midX - s.width / 2
-        p.setFrame(CGRect(x: x, y: spot.at.vertical == .top ? f.maxY - s.height : f.minY, width: s.width, height: s.height), display: true); settle()
+        if let p = panel, let s = screen(p), WidgetSize.now != .card, p.frame.width != p.frame.height, (p.frame.height > p.frame.width) != WidgetEdge.now.side {
+            p.setFrameOrigin(CGPoint(x: s.midX - p.frame.width / 2, y: s.midY - p.frame.height / 2))
+        }
+        settle()
     }
-    /// Keeps the whole pill on the screen, and lets the pill sit on the side that is nearest to an edge.
+    /// Let go after a drag: it goes to the nearest edge and turns to fit it.
+    private func dropped() {
+        guard let p = panel, let s = screen(p) else { return }
+        let c = CGPoint(x: p.frame.midX, y: p.frame.midY)
+        let far: [(WidgetEdge, CGFloat)] = [(.right, s.maxX - c.x), (.left, c.x - s.minX), (.bottom, c.y - s.minY), (.top, s.maxY - c.y)]
+        UserDefaults.standard.set(far.min { $0.1 < $1.1 }!.0.rawValue, forKey: WidgetEdge.slot)
+        settle()
+    }
+    private func screen(_ p: NSPanel) -> CGRect? {
+        let c = CGPoint(x: p.frame.midX, y: p.frame.midY)
+        return (NSScreen.screens.first { $0.frame.contains(c) } ?? NSScreen.main)?.visibleFrame
+    }
+    /// Puts it on its edge, all of it on the screen, as near as can be to where it was.
     func settle() {
-        guard let p = panel else { return }
-        let mid = CGPoint(x: p.frame.midX, y: p.frame.midY)
-        guard let s = (NSScreen.screens.first { $0.frame.contains(mid) } ?? NSScreen.main)?.visibleFrame else { return }
-        let gap = WidgetSize.now.room - 6, area = s.insetBy(dx: -gap, dy: -gap)         // 6 from the edge
-        let x = min(max(p.frame.minX, area.minX), area.maxX - p.frame.width), y = min(max(p.frame.minY, area.minY), area.maxY - p.frame.height)
-        p.setFrameOrigin(CGPoint(x: x, y: y))
-        spot.at = Alignment(horizontal: x < s.minX + 40 ? .leading : x + p.frame.width > s.maxX - 40 ? .trailing : .center, vertical: y + p.frame.height / 2 > s.midY ? .top : .bottom)
+        guard let p = panel, let s = screen(p) else { return }
+        let edge = WidgetEdge.now, size = WidgetSize.now.window, gap = WidgetSize.now.room - 3          // 3 from the edge
+        let area = s.insetBy(dx: -gap, dy: -gap), was = CGPoint(x: p.frame.midX, y: p.frame.midY)
+        var o = CGPoint(x: min(max(was.x - size.width / 2, area.minX), area.maxX - size.width), y: min(max(was.y - size.height / 2, area.minY), area.maxY - size.height))
+        switch edge {
+        case .right: o.x = area.maxX - size.width
+        case .left: o.x = area.minX
+        case .bottom: o.y = area.minY
+        case .top: o.y = area.maxY - size.height
+        }
+        p.setFrame(CGRect(origin: o, size: size), display: true)
     }
     /// Dragged from anywhere, also from its buttons; a press that turns into a drag is no click.
     private final class Quiet: NSPanel {
